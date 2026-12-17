@@ -6,7 +6,7 @@ let syncTimer;function cloudChanged(){if(!account)return;dirty=true;cloudStatus(
 async function cloudPush(){if(!account||busy)return false;busy=true;try{let snapshot=JSON.stringify(S),payload=JSON.parse(snapshot),q;if(revision===0)q=await client.from('dino_state').insert({user_id:account.id,payload,revision:1}).select('revision').single();else q=await client.from('dino_state').update({payload,revision:revision+1,updated_at:new Date().toISOString()}).eq('user_id',account.id).eq('revision',revision).select('revision').maybeSingle();if(q.error||!q.data)throw Error(q.error?.message||'다른 기기에서 변경됨. 백업 후 서버 불러오기를 사용하세요.');revision=q.data.revision;dirty=JSON.stringify(S)!==snapshot;cloudStatus(dirty?'변경사항 남음':'서버 저장 완료');if(!dirty)toast('서버 저장 완료');else {clearTimeout(syncTimer);syncTimer=setTimeout(()=>cloudPush(),1200)}return !dirty;}catch(e){cloudStatus('저장 실패 / '+e.message);toast('서버 저장 실패 · 설정에서 확인하고 백업하세요.');return false}finally{busy=false}}
 async function cloudPull(force=false){if(!account||busy)return false;clearTimeout(syncTimer);if(dirty&&!force&&!confirm('미동기화 기록을 덮어쓸 수 있습니다. 먼저 JSON 백업하세요. 계속할까요?'))return false;busy=true;try{let q=await client.from('dino_state').select('payload,revision').eq('user_id',account.id).maybeSingle();if(q.error)throw q.error;if(q.data){S=normalize(q.data.payload);revision=q.data.revision}else{if(force)S=initial();revision=0}stash();dirty=false;render();cloudStatus(q.data?'서버 불러오기 완료':'새 계정 / 기록 없음');return true}catch(e){cloudStatus('불러오기 실패 / '+e.message);return false}finally{busy=false}}
 
-// 0.4.0-dev.1: auth views and email callback handling.
+// 0.4.0-dev.2: auth views, callback handling and UI loading states.
 // The existing dino_state payload and optimistic-revision writes are unchanged.
 let authReady=false, authBusy=false, authMode='login', passwordFlow=null;
 let pendingUser=null, clientKeep=true, clientDetect=false;
@@ -31,8 +31,16 @@ function showAuth(mode,message=''){
   if(mode==='signup'&&!authEl('signupEmail').value)authEl('signupEmail').value=authEl('email').value;
   if(mode==='reset'&&!authEl('resetEmail').value)authEl('resetEmail').value=authEl('email').value;
   authMessage(message);syncAuthControls();
+  if(typeof animateView==='function')animateView(authEl('authPanel'));
 }
-function setAuthBusy(value){authBusy=value;syncAuthControls()}
+function setAuthBusy(value){
+  authBusy=value;syncAuthControls();
+  if(typeof showDinoLoader!=='function'||typeof hideDinoLoader!=='function')return;
+  if(value){
+    const message={login:'로그인하고 있어요…',signup:'인증 메일을 준비하고 있어요…',reset:'재설정 메일을 준비하고 있어요…',password:'비밀번호를 설정하고 있어요…',retry:'학습 기록을 불러오고 있어요…'};
+    showDinoLoader(message[authMode]||'처리하고 있어요…');
+  }else hideDinoLoader();
+}
 function authError(e){
   const code=e?.code;
   if(code==='invalid_credentials')return '이메일 또는 비밀번호가 올바르지 않습니다.';
@@ -67,13 +75,14 @@ async function enterAccount(user){
   pendingUser=user;account=user;localKey='dino-account-'+user.id;S=initial();revision=0;dirty=false;
   authEl('workspace').hidden=true;
   authMessage('학습 기록을 불러오는 중…');
+  if(typeof showDinoLoader==='function')showDinoLoader('학습 기록을 불러오고 있어요…');
   const loaded=await cloudPull(true);
   if(!loaded){
     account=null;authEl('feedbackButton').hidden=true;authEl('cloudControls').hidden=true;
     showAuth('retry','기록을 불러오지 못했습니다. 다시 시도해 주세요.');return false;
   }
   pendingUser=null;authEl('accountLabel').textContent=user.email||'계정';
-  authEl('authPanel').hidden=true;authEl('workspace').hidden=false;render();return true;
+  authEl('authPanel').hidden=true;authEl('workspace').hidden=false;render();if(typeof animateView==='function')animateView(authEl('app'));return true;
 }
 async function retryAccount(){
   if(!authReady||authBusy||!client||!pendingUser)return;
@@ -174,9 +183,14 @@ async function cancelPasswordFlow(){
 async function logout(){
   clearTimeout(syncTimer);if(busy)return alert('저장이 진행 중입니다.');
   if(dirty&&!confirm('서버에 저장하지 않은 변경사항이 있습니다. 로그아웃하면 이 변경사항을 잃을 수 있습니다. 계속할까요?'))return;
-  const q=await client.auth.signOut({scope:'local'});
-  if(q.error){cloudStatus(q.error.message);return}
-  localStorage.removeItem(localKey);account=null;S=initial();location.reload();
+  if(typeof showDinoLoader==='function')showDinoLoader('로그아웃하고 있어요…');
+  try{
+    const q=await client.auth.signOut({scope:'local'});
+    if(q.error){cloudStatus(q.error.message);return}
+    localStorage.removeItem(localKey);account=null;S=initial();location.reload();
+  }catch{cloudStatus('로그아웃하지 못했습니다. 연결을 확인해 주세요.')}
+  finally{if(typeof hideDinoLoader==='function')hideDinoLoader()}
+
 }
 function useLocal(){
   if(!authReady||authBusy||authMode!=='login')return;
@@ -201,6 +215,7 @@ async function boot(){
   }
   const callback=readCallback(),hasCallback=Boolean(callback.token||callback.refresh||callback.error||callback.code);
   const isPassword=callback.type==='invite'||callback.type==='recovery';
+  if(hasCallback&&typeof showDinoLoader==='function')showDinoLoader('이메일 인증을 확인하고 있어요…');
   let keep=localStorage.getItem('dino-keep')!=='no';
   if(isPassword&&hasCallback){
     // Password setup/recovery is tab-scoped until the user signs in normally.

@@ -3,8 +3,8 @@
   "short_name": "DINO",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#0b0e13",
-  "theme_color": "#0b0e13",
+  "background_color": "#F3F6FA",
+  "theme_color": "#F3F6FA",
   "icons": [
     {
       "src": "icon.png",
